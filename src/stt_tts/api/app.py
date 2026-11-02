@@ -14,6 +14,7 @@ from pathlib import Path
 from aiohttp import web
 from ..engines.asr import Engine, MODEL_ID
 from ..engines.gigaam import GigaAMEngine, MODEL_ID as GIGAAM_MODEL_ID
+from ..engines.tone import ToneEngine, MODEL_ID as TONE_MODEL_ID
 from ..engines.tts import TTSEngine, MODEL_ID as TTS_MODEL_ID, SPEAKERS, DEFAULT_SPEAKER, MAX_TEXT, validate, stop_tts_worker
 from ..voices import VoiceStore, decode_reference
 from ..engines.tts import QwenCloneEngine, CLONE_MODEL_ID, validate_reference_text
@@ -23,6 +24,7 @@ LOG = logging.getLogger("stt_tts")
 WEB = Path(__file__).resolve().parents[1] / "web"
 ENGINE = web.AppKey("engine", Engine)
 GIGAAM = web.AppKey("gigaam", GigaAMEngine)
+TONE = web.AppKey("tone", ToneEngine)
 TTS = web.AppKey("tts", TTSEngine)
 STATE = web.AppKey("state", dict)
 TOKEN = web.AppKey("token", str)
@@ -69,13 +71,18 @@ async def pcm_worklet(request):
 async def health(request):
     engine = request.app[ENGINE]
     gigaam = request.app[GIGAAM]
+    tone = request.app[TONE]
     return web.json_response({"service": "stt_tts", "model": MODEL_ID,
                              "model_state": engine.state, "device": engine.device,
                              "asr_engines": {
                                  "qwen": {"model": MODEL_ID, "installed": (ROOT / "models/asr.json").exists(), "state": engine.state},
                                  "gigaam": {"model": GIGAAM_MODEL_ID, "model_variant": "v3_e2e_rnnt", "license": "MIT",
                                              "installed": (ROOT / "models/gigaam-v3.json").exists(),
-                                             "state": gigaam.state, "device": gigaam.device}},
+                                             "state": gigaam.state, "device": gigaam.device},
+                                 "tone": {"model": TONE_MODEL_ID, "license": "Apache-2.0",
+                                          "decoder": "greedy_without_kenlm",
+                                          "installed": (ROOT / "models/t-one.json").exists(),
+                                          "state": tone.state, "device": tone.device}},
                              "busy": request.app[STATE]["busy"], "data_root": str(ROOT),
                              "operation": request.app[STATE].get("operation"),
                              "tts": {"model": TTS_MODEL_ID, "speakers": SPEAKERS, "default_speaker": DEFAULT_SPEAKER, "max_text": MAX_TEXT,
@@ -130,9 +137,11 @@ async def transcribe(request):
                         asr_engine = value
             if not path or not total:
                 raise ValueError("Выбери непустой аудио- или видеофайл")
-            if asr_engine not in {"qwen", "gigaam"}:
-                raise ValueError("Доступны Qwen3-ASR и GigaAM-v3")
+            if asr_engine not in {"qwen", "gigaam", "tone"}:
+                raise ValueError("Доступны Qwen3-ASR, GigaAM-v3 и T-one")
             def run_asr():
+                if asr_engine == "tone":
+                    return request.app[TONE].transcribe(path, context=context)
                 stop_tts_worker()
                 if asr_engine == "gigaam":
                     request.app[ENGINE].unload()
@@ -183,8 +192,14 @@ async def stream_transcribe(request):
             context = config.get("context", "")
             if not isinstance(context, str) or len(context) > 2000:
                 raise ValueError("Слишком длинная контекстная подсказка")
-            if config.get("engine", "qwen") != "qwen":
-                raise ValueError("Живое распознавание поддерживает только Qwen")
+            stream_engine = config.get("engine", "qwen")
+            if stream_engine not in {"qwen", "tone"}:
+                raise ValueError("Живое распознавание поддерживает Qwen и T-one")
+            if stream_engine == "tone":
+                if context:
+                    raise ValueError("T-one не поддерживает текстовую подсказку")
+                await ws.send_json({"type": "ready", "model": TONE_MODEL_ID, "sample_rate": SAMPLE_RATE})
+                return await stream_tone_session(request, ws)
             await ws.send_json({"type": "ready", "model": MODEL_ID, "sample_rate": SAMPLE_RATE})
         except (ValueError, json.JSONDecodeError, asyncio.TimeoutError) as exc:
             await ws.send_json({"type": "error", "error": str(exc)})
@@ -254,6 +269,48 @@ async def stream_transcribe(request):
                 await pending
         request.app[STATE].update(busy=False, operation=None)
         await ws.close()
+    return ws
+
+
+async def stream_tone_session(request, ws):
+    """Pass microphone PCM to T-one's stateful 300 ms pipeline."""
+    tone = request.app[TONE]
+    session = await asyncio.to_thread(tone.start_stream)
+    utterance_id = 0
+    total_samples = 0
+    while not ws.closed:
+        try:
+            message = await asyncio.wait_for(ws.receive(), timeout=45)
+        except asyncio.TimeoutError:
+            await ws.send_json({"type": "error", "error": "Поток закрыт после 45 секунд без звука"})
+            break
+        if message.type == web.WSMsgType.BINARY:
+            if len(message.data) > SAMPLE_RATE * 2:
+                raise ValueError("Аудиопорция должна быть не длиннее одной секунды")
+            total_samples += len(message.data) // 2
+            if total_samples > 600 * SAMPLE_RATE:
+                raise ValueError("Максимум 10 минут аудио за сеанс")
+            partial = await asyncio.to_thread(tone.feed_stream, session, message.data)
+            if partial:
+                await ws.send_json({"type": "partial", "utterance_id": utterance_id,
+                                    "text": partial, "language": "Russian",
+                                    "audio_seconds": round(session["samples"] / SAMPLE_RATE, 3),
+                                    "processing_seconds": round(session["processing"], 3)})
+        elif message.type == web.WSMsgType.TEXT:
+            command = json.loads(message.data)
+            if not isinstance(command, dict) or command.get("type") not in {"flush", "stop"}:
+                raise ValueError("Неизвестная команда потока")
+            if session["samples"]:
+                result = await asyncio.to_thread(tone.finish_stream, session)
+                await ws.send_json({"type": "final", "utterance_id": utterance_id,
+                                    "language": "Russian", **result})
+                utterance_id += 1
+                session = await asyncio.to_thread(tone.start_stream)
+            if command["type"] == "stop":
+                await ws.send_json({"type": "stopped"})
+                break
+        elif message.type in {web.WSMsgType.CLOSE, web.WSMsgType.CLOSED, web.WSMsgType.ERROR}:
+            break
     return ws
 
 
@@ -453,10 +510,11 @@ async def voice_add(request):
         request.app[STATE].update(busy=False, operation=None)
 
 
-def create_app(engine=None, tts=None, voices=None, qwen_clone=None, gigaam=None):
+def create_app(engine=None, tts=None, voices=None, qwen_clone=None, gigaam=None, tone=None):
     app = web.Application(middlewares=[errors], client_max_size=LIMIT)
     app[ENGINE] = engine or Engine()
     app[GIGAAM] = gigaam or GigaAMEngine()
+    app[TONE] = tone or ToneEngine()
     app[TTS] = tts or TTSEngine()
     app[VOICES] = voices or VoiceStore()
     app[QWEN_CLONE] = qwen_clone or QwenCloneEngine(app[VOICES])

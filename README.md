@@ -1,4 +1,4 @@
-# STT / TTS — Qwen и GigaAM
+# STT / TTS — Qwen, GigaAM и T-one
 
 ## Где что находится
 
@@ -13,6 +13,7 @@ stt_tts/
 │  ├─ api/app.py              HTTP API: входные запросы и ответы
 │  ├─ engines/asr.py          Qwen: аудио → текст
 │  ├─ engines/gigaam.py       GigaAM-v3: русское аудио → текст
+│  ├─ engines/tone.py         T-one: русское аудио → текст
 │  ├─ engines/tts.py          Qwen: текст → речь
 │  ├─ engines/tts_worker.py   процесс, который держит TTS-модель в памяти
 │  ├─ voices.py               сохранённые образцы голоса
@@ -29,12 +30,13 @@ stt_tts/
 моделей и пользовательские данные хранятся отдельно на диске D:, поэтому их
 нет в папке исходного кода.
 
-Текущая основная версия использует три модели Qwen и тестовый движок GigaAM:
+Текущая основная версия использует три модели Qwen и два тестовых STT-движка:
 
 | Задача | Модель |
 |---|---|
 | Распознавание речи и звука видео | `Qwen/Qwen3-ASR-0.6B` |
 | Тестовое распознавание русской речи | `GigaAM-v3-e2e-rnnt` (MIT) |
+| Тестовое потоковое распознавание русской речи | `t-tech/T-one` (Apache 2.0, greedy без KenLM) |
 | Синтез со встроенными голосами | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` |
 | Клонирование по сохранённому образцу | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` |
 
@@ -62,13 +64,17 @@ cd C:\Users\andre\stt_tts
 .\scripts\setup.ps1
 .\scripts\download-model.ps1
 .\scripts\setup-gigaam.ps1
+.\scripts\setup-t-one.ps1
 .\scripts\setup-tts.ps1
 .\scripts\setup-qwen-clone.ps1
 .\start.ps1
 ```
 
 GigaAM — необязательный тестовый движок для русского языка с лицензией MIT;
-если он не нужен, пропусти `setup-gigaam.ps1`. Основное окружение
+T-one — необязательный тестовый движок с Apache 2.0. Для T-one загружается
+только акустическая ONNX-модель: декодер greedy не восстанавливает пунктуацию
+и может уступать полной версии с KenLM в точности. Если тестовые движки не нужны,
+пропусти их установочные скрипты. Основное окружение
 ASR — `D:\Games\STT_TTS_project\envs\py312`; отдельное окружение TTS —
 `D:\Games\STT_TTS_project\envs\tts` из-за разных версий Transformers.
 

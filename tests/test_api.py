@@ -1,4 +1,4 @@
-"""Transport and routing checks for the Qwen-only service."""
+"""Transport and routing checks for the local speech service."""
 import asyncio
 import io
 import json
@@ -43,23 +43,41 @@ class FixtureTTS:
         return output.getvalue(), {"speaker": speaker, "duration_seconds": .1}
 
 
+class FixtureTone(FixtureEngine):
+    def transcribe(self, path, context=""):
+        return {"text": "tone fixture", "language": "Russian"}
+
+    def start_stream(self):
+        return {"samples": 0, "processing": 0}
+
+    def feed_stream(self, session, pcm16):
+        session["samples"] += len(pcm16) // 2
+        return "tone partial"
+
+    def finish_stream(self, session):
+        return {"text": "tone final", "audio_seconds": session["samples"] / 16000,
+                "processing_seconds": .01}
+
+
 class APITests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.engine = FixtureEngine()
         self.gigaam = FixtureEngine()
         self.gigaam.transcribe = lambda path, context="": {"text": "gigaam fixture", "language": "Russian"}
+        self.tone = FixtureTone()
         with patch.dict(os.environ, {"API_TOKEN": "test-secret"}):
-            self.client = TestClient(TestServer(create_app(engine=self.engine, tts=FixtureTTS(), gigaam=self.gigaam)))
+            self.client = TestClient(TestServer(create_app(engine=self.engine, tts=FixtureTTS(),
+                                                           gigaam=self.gigaam, tone=self.tone)))
         await self.client.start_server()
         self.headers = {"Authorization": "Bearer test-secret"}
 
     async def asyncTearDown(self):
         await self.client.close()
 
-    async def test_health_exposes_qwen_and_gigaam(self):
+    async def test_health_exposes_asr_engines(self):
         response = await self.client.get("/health")
         data = await response.json()
-        self.assertEqual(set(data["asr_engines"]), {"qwen", "gigaam"})
+        self.assertEqual(set(data["asr_engines"]), {"qwen", "gigaam", "tone"})
         self.assertEqual(set(data["tts"]["engines"]), {"qwen", "qwen_clone"})
 
     async def test_authorization_and_upload_cleanup(self):
@@ -79,6 +97,27 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual((await response.json())["text"], "gigaam fixture")
         self.assertTrue(self.engine.unloaded)
+
+    async def test_tone_file_routes_to_separate_engine(self):
+        form = FormData()
+        form.add_field("file", b"fixture audio", filename="speech.wav")
+        form.add_field("engine", "tone")
+        response = await self.client.post("/api/transcribe", headers=self.headers, data=form)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["text"], "tone fixture")
+
+    async def test_tone_stream_emits_partial_and_final(self):
+        ws = await self.client.ws_connect("/api/stream")
+        await ws.send_json({"type": "start", "token": "test-secret", "sample_rate": 16000, "engine": "tone"})
+        self.assertEqual((await asyncio.wait_for(ws.receive_json(), 5))["type"], "ready")
+        await ws.send_bytes(b"\0\0" * 3200)
+        partial = await asyncio.wait_for(ws.receive_json(), 5)
+        self.assertEqual((partial["type"], partial["text"]), ("partial", "tone partial"))
+        await ws.send_json({"type": "stop"})
+        final = await asyncio.wait_for(ws.receive_json(), 5)
+        self.assertEqual((final["type"], final["text"]), ("final", "tone final"))
+        self.assertEqual((await asyncio.wait_for(ws.receive_json(), 5))["type"], "stopped")
+        await ws.close()
 
     async def test_non_qwen_engines_rejected(self):
         for name in ("whisper", "nemotron"):
