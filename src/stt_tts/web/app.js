@@ -29,7 +29,7 @@ function syncReferenceVoice(){
  if(referenceVoice!==key){$('qwenReferenceText').value=savedVoices.find(v=>v.id===key)?.ref_text||'';$('qwenReferenceMessage').textContent='';referenceVoice=key;}
 }
 $('ttsSpeaker').onchange=()=>{syncReferenceVoice();updateTTSEngine();};
-async function refresh(){try{const s=await(await fetch('/health')).json();ttsCatalog=s.tts?.engines||{};updateTTSEngine();const asr=s.asr_engines?.qwen;$('status').textContent=`Qwen ASR: ${asr?(asr.installed?asr.state:'не установлен'):s.model_state} · ${s.busy?({tts:'идёт синтез',voice:'подготавливается голос',stt:'идёт распознавание'}[s.operation]||'сервис занят'):'сервис свободен'}`;}catch{$('status').textContent='Сервер недоступен';}}
+async function refresh(){try{const s=await(await fetch('/health')).json();ttsCatalog=s.tts?.engines||{};updateTTSEngine();const name=$('asrEngine').value,asr=s.asr_engines?.[name];$('status').textContent=`${name==='gigaam'?'GigaAM-v3':'Qwen ASR'}: ${asr?(asr.installed?asr.state:'не установлен'):s.model_state} · ${s.busy?({tts:'идёт синтез',voice:'подготавливается голос',stt:'идёт распознавание'}[s.operation]||'сервис занят'):'сервис свободен'}`;}catch{$('status').textContent='Сервер недоступен';}}
 $('asrEngine').onchange=refresh;
 refresh();setInterval(refresh,5000);
 async function refreshVoices(selected){
@@ -138,7 +138,7 @@ $('liveStart').onclick=async()=>{
   const socket=new WebSocket(url);socket.binaryType='arraybuffer';liveSocket=socket;
   const ready=new Promise((resolve,reject)=>{
    const timer=setTimeout(()=>reject(new Error('Сервер не ответил на подключение')),15000);
-   socket.onopen=()=>socket.send(JSON.stringify({type:'start',sample_rate:16000,token:$('token').value,engine:$('asrEngine').value}));
+   socket.onopen=()=>socket.send(JSON.stringify({type:'start',sample_rate:16000,token:$('token').value,engine:'qwen'}));
    socket.onmessage=e=>{try{
     const data=JSON.parse(e.data);
     if(data.type==='ready'){clearTimeout(timer);resolve();return;}

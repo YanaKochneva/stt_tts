@@ -13,6 +13,7 @@ from pathlib import Path
 
 from aiohttp import web
 from ..engines.asr import Engine, MODEL_ID
+from ..engines.gigaam import GigaAMEngine, MODEL_ID as GIGAAM_MODEL_ID
 from ..engines.tts import TTSEngine, MODEL_ID as TTS_MODEL_ID, SPEAKERS, DEFAULT_SPEAKER, MAX_TEXT, validate, stop_tts_worker
 from ..voices import VoiceStore, decode_reference
 from ..engines.tts import QwenCloneEngine, CLONE_MODEL_ID, validate_reference_text
@@ -21,6 +22,7 @@ from ..streaming import AudioBuffer, MIN_SECONDS, SAMPLE_RATE
 LOG = logging.getLogger("stt_tts")
 WEB = Path(__file__).resolve().parents[1] / "web"
 ENGINE = web.AppKey("engine", Engine)
+GIGAAM = web.AppKey("gigaam", GigaAMEngine)
 TTS = web.AppKey("tts", TTSEngine)
 STATE = web.AppKey("state", dict)
 TOKEN = web.AppKey("token", str)
@@ -66,10 +68,14 @@ async def pcm_worklet(request):
 
 async def health(request):
     engine = request.app[ENGINE]
+    gigaam = request.app[GIGAAM]
     return web.json_response({"service": "stt_tts", "model": MODEL_ID,
                              "model_state": engine.state, "device": engine.device,
                              "asr_engines": {
-                                 "qwen": {"model": MODEL_ID, "installed": (ROOT / "models/asr.json").exists(), "state": engine.state}},
+                                 "qwen": {"model": MODEL_ID, "installed": (ROOT / "models/asr.json").exists(), "state": engine.state},
+                                 "gigaam": {"model": GIGAAM_MODEL_ID, "model_variant": "v3_e2e_rnnt", "license": "MIT",
+                                             "installed": (ROOT / "models/gigaam-v3.json").exists(),
+                                             "state": gigaam.state, "device": gigaam.device}},
                              "busy": request.app[STATE]["busy"], "data_root": str(ROOT),
                              "operation": request.app[STATE].get("operation"),
                              "tts": {"model": TTS_MODEL_ID, "speakers": SPEAKERS, "default_speaker": DEFAULT_SPEAKER, "max_text": MAX_TEXT,
@@ -124,10 +130,14 @@ async def transcribe(request):
                         asr_engine = value
             if not path or not total:
                 raise ValueError("Выбери непустой аудио- или видеофайл")
-            if asr_engine != "qwen":
-                raise ValueError("Доступен только Qwen3-ASR")
+            if asr_engine not in {"qwen", "gigaam"}:
+                raise ValueError("Доступны Qwen3-ASR и GigaAM-v3")
             def run_asr():
                 stop_tts_worker()
+                if asr_engine == "gigaam":
+                    request.app[ENGINE].unload()
+                    return request.app[GIGAAM].transcribe(path, context=context)
+                request.app[GIGAAM].unload()
                 return request.app[ENGINE].transcribe(path, context=context)
             task = asyncio.create_task(asyncio.to_thread(run_asr))
             try:
@@ -182,6 +192,7 @@ async def stream_transcribe(request):
 
         async def recognize(samples, final, phrase):
             await asyncio.to_thread(stop_tts_worker)
+            await asyncio.to_thread(request.app[GIGAAM].unload)
             result = await asyncio.to_thread(request.app[ENGINE].transcribe_pcm, samples, context)
             if not ws.closed:
                 await ws.send_json({"type": "final" if final else "partial", "utterance_id": phrase,
@@ -277,6 +288,7 @@ async def synthesize(request):
 
         def run():
             request.app[ENGINE].unload()
+            request.app[GIGAAM].unload()
             if engine_name == 'qwen_clone':
                 return request.app[QWEN_CLONE].synthesize(text, speaker, ref_text=ref_text)
             return request.app[TTS].synthesize(text, speaker)
@@ -345,6 +357,7 @@ async def clone_once(request):
                 wav = folder / "reference.wav"
                 wav.write_bytes(reference)
                 request.app[ENGINE].unload()
+                request.app[GIGAAM].unload()
                 return request.app[QWEN_CLONE].synthesize_reference(text, wav, ref_text)
 
             task = asyncio.create_task(asyncio.to_thread(run))
@@ -440,9 +453,10 @@ async def voice_add(request):
         request.app[STATE].update(busy=False, operation=None)
 
 
-def create_app(engine=None, tts=None, voices=None, qwen_clone=None):
+def create_app(engine=None, tts=None, voices=None, qwen_clone=None, gigaam=None):
     app = web.Application(middlewares=[errors], client_max_size=LIMIT)
     app[ENGINE] = engine or Engine()
+    app[GIGAAM] = gigaam or GigaAMEngine()
     app[TTS] = tts or TTSEngine()
     app[VOICES] = voices or VoiceStore()
     app[QWEN_CLONE] = qwen_clone or QwenCloneEngine(app[VOICES])

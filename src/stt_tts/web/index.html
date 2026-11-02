@@ -5,12 +5,12 @@
 <h1>Локальная речь</h1><p>Распознавание и синтез речи на вашем компьютере.</p>
 <div id="status">Проверяем сервер…</div>
 <section><label>API-токен (если включён)<input id="token" type="password" autocomplete="off"></label>
-<h2>Речь → текст</h2><p>Qwen3-ASR определяет язык автоматически и распознаёт сказанное без перевода.</p>
-<label>Движок распознавания <select id="asrEngine"><option value="qwen">Qwen3-ASR — автоопределение языка</option></select></label>
+<h2>Речь → текст</h2><p>Qwen3-ASR определяет язык автоматически. GigaAM-v3 — отдельный тестовый вариант для русской речи (лицензия MIT).</p>
+<label>Движок распознавания <select id="asrEngine"><option value="qwen">Qwen3-ASR — автоопределение языка</option><option value="gigaam">GigaAM-v3 — русский язык · MIT</option></select></label>
 <label>Аудио или видео <input id="file" type="file" accept="audio/*,video/*"></label>
 <button id="send">Распознать файл</button><button id="record">Записать с микрофона</button><button id="stop" disabled>Остановить запись</button><button id="sendRecording" disabled>Распознать запись</button>
 <p><button id="liveStart">Начать живое распознавание</button><button id="liveStop" disabled>Завершить живое распознавание</button></p>
-<p><small>Живой режим: Qwen показывает предварительный текст примерно после 2 секунд речи и уточняет его после паузы. Последние слова могут измениться. Одна фраза — до 30 секунд; весь сеанс — до 10 минут.</small></p>
+<p><small>Живой режим работает на Qwen независимо от выбора движка для файла. Qwen показывает предварительный текст примерно после 2 секунд речи и уточняет его после паузы. Последние слова могут измениться. Одна фраза — до 30 секунд; весь сеанс — до 10 минут.</small></p>
 <audio id="preview" controls hidden></audio>
 <p><small>Максимум 64 МиБ и 10 минут. Видео: только звуковая дорожка. При первом запросе модель загружается в память. Записи удаляются после обработки.</small></p></section>
 <section><h2>Текст</h2><p id="message"></p><textarea id="result" placeholder="Здесь появится расшифровка"></textarea><button id="copy">Скопировать</button><button id="save">Сохранить TXT</button></section>

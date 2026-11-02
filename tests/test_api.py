@@ -46,18 +46,20 @@ class FixtureTTS:
 class APITests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.engine = FixtureEngine()
+        self.gigaam = FixtureEngine()
+        self.gigaam.transcribe = lambda path, context="": {"text": "gigaam fixture", "language": "Russian"}
         with patch.dict(os.environ, {"API_TOKEN": "test-secret"}):
-            self.client = TestClient(TestServer(create_app(engine=self.engine, tts=FixtureTTS())))
+            self.client = TestClient(TestServer(create_app(engine=self.engine, tts=FixtureTTS(), gigaam=self.gigaam)))
         await self.client.start_server()
         self.headers = {"Authorization": "Bearer test-secret"}
 
     async def asyncTearDown(self):
         await self.client.close()
 
-    async def test_health_exposes_only_qwen(self):
+    async def test_health_exposes_qwen_and_gigaam(self):
         response = await self.client.get("/health")
         data = await response.json()
-        self.assertEqual(set(data["asr_engines"]), {"qwen"})
+        self.assertEqual(set(data["asr_engines"]), {"qwen", "gigaam"})
         self.assertEqual(set(data["tts"]["engines"]), {"qwen", "qwen_clone"})
 
     async def test_authorization_and_upload_cleanup(self):
@@ -68,6 +70,15 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual((await response.json())["text"], "fixture")
         self.assertFalse(self.engine.last_path.exists())
+
+    async def test_gigaam_file_routes_to_separate_engine(self):
+        form = FormData()
+        form.add_field("file", b"fixture audio", filename="speech.wav")
+        form.add_field("engine", "gigaam")
+        response = await self.client.post("/api/transcribe", headers=self.headers, data=form)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["text"], "gigaam fixture")
+        self.assertTrue(self.engine.unloaded)
 
     async def test_non_qwen_engines_rejected(self):
         for name in ("whisper", "nemotron"):

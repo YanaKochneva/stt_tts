@@ -1,4 +1,4 @@
-# STT / TTS — Qwen
+# STT / TTS — Qwen и GigaAM
 
 ## Где что находится
 
@@ -12,6 +12,7 @@ stt_tts/
 │  ├─ config.py               адрес, порт, токен и папка данных
 │  ├─ api/app.py              HTTP API: входные запросы и ответы
 │  ├─ engines/asr.py          Qwen: аудио → текст
+│  ├─ engines/gigaam.py       GigaAM-v3: русское аудио → текст
 │  ├─ engines/tts.py          Qwen: текст → речь
 │  ├─ engines/tts_worker.py   процесс, который держит TTS-модель в памяти
 │  ├─ voices.py               сохранённые образцы голоса
@@ -28,19 +29,18 @@ stt_tts/
 моделей и пользовательские данные хранятся отдельно на диске D:, поэтому их
 нет в папке исходного кода.
 
-Ветка `qwen-speed` основана на `qwen-only` и оставляет три модели Qwen:
+Текущая основная версия использует три модели Qwen и тестовый движок GigaAM:
 
 | Задача | Модель |
 |---|---|
 | Распознавание речи и звука видео | `Qwen/Qwen3-ASR-0.6B` |
+| Тестовое распознавание русской речи | `GigaAM-v3-e2e-rnnt` (MIT) |
 | Синтез со встроенными голосами | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` |
 | Клонирование по сохранённому образцу | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` |
 
 Исходный код находится в `C:\Users\andre\stt_tts`. Веса, окружения,
 сохранённые пользовательские голоса, кэши, временные файлы и логи находятся
-в `D:\Games\STT_TTS_project`. Веса других моделей, скачанные до перехода на
-эту ветку, не используются приложением. Они не входят в Git и не удаляются
-переключением ветки.
+в `D:\Games\STT_TTS_project`. Они не входят в Git и не удаляются переключением ветки.
 
 ## Запуск
 
@@ -61,12 +61,14 @@ cd C:\Users\andre\stt_tts
 ```powershell
 .\scripts\setup.ps1
 .\scripts\download-model.ps1
+.\scripts\setup-gigaam.ps1
 .\scripts\setup-tts.ps1
 .\scripts\setup-qwen-clone.ps1
 .\start.ps1
 ```
 
-Установочные скрипты этой ветки загружают только Qwen. Основное окружение
+GigaAM — необязательный тестовый движок для русского языка с лицензией MIT;
+если он не нужен, пропусти `setup-gigaam.ps1`. Основное окружение
 ASR — `D:\Games\STT_TTS_project\envs\py312`; отдельное окружение TTS —
 `D:\Games\STT_TTS_project\envs\tts` из-за разных версий Transformers.
 
