@@ -1,49 +1,67 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>STT / TTS — локальная речь</title>
-<style>[hidden]{display:none!important}a{color:#9fe2bd}button:disabled{opacity:.5;cursor:default}#ttsMessage{white-space:pre-wrap}</style>
-<style>body{font:16px system-ui;background:#111827;color:#e5edf7;max-width:850px;margin:40px auto;padding:0 20px}h1{font-size:34px}section{background:#1c2739;padding:24px;border-radius:16px;margin:20px 0}button,input,select,textarea{font:inherit;padding:10px;max-width:100%;box-sizing:border-box}button{cursor:pointer;background:#9fe2bd;border:0;border-radius:8px;margin:5px}textarea{display:block;width:100%;min-height:180px;background:#101827;color:#e5edf7;border:1px solid #526174;border-radius:8px}label{display:block;margin:14px 0}small{color:#adbed4}#status{padding:12px;border:1px solid #566985;border-radius:10px}#message{white-space:pre-wrap;color:#c5d8f1}audio{display:block;margin:12px 0}</style>
-<h1>Локальная речь</h1><p>Распознавание и синтез речи на вашем компьютере.</p>
-<div id="status">Проверяем сервер…</div>
-<section><label>API-токен (если включён)<input id="token" type="password" autocomplete="off"></label>
-<h2>Речь → текст</h2><p>Qwen3-ASR определяет язык автоматически. GigaAM-v3 и T-one — тестовые варианты для русской речи.</p>
-<label>Движок распознавания <select id="asrEngine"><option value="qwen">Qwen3-ASR — автоопределение языка</option><option value="gigaam">GigaAM-v3 — русский язык · MIT</option><option value="tone">T-one — русский язык · Apache 2.0 · без KenLM</option></select></label>
+<title>Речевая студия</title>
+<style>
+:root{font:16px/1.55 "Segoe UI",system-ui,sans-serif;color:#182d3d;background:#eef3f6;color-scheme:light}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0}main{max-width:980px;margin:auto;padding:clamp(20px,5vw,58px) 20px}
+header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:24px}
+h1,h2{letter-spacing:-.035em;margin:0}h1{font-size:clamp(34px,6vw,55px);line-height:1.08}h2{font-size:27px}
+p{margin:.55em 0 1em;color:#475e6d}small{color:#506677}a{color:#086656}
+#status{font-size:14px;color:#385766;background:#e0ecef;border-radius:12px;padding:8px 12px}
+nav{display:flex;gap:6px;flex-wrap:wrap;background:#dae7eb;border-radius:14px;padding:6px;margin-bottom:16px}
+section{background:white;border:1px solid #d7e2e8;padding:clamp(16px,3.5vw,32px);border-radius:19px;margin:0 0 14px}
+button,input,select,textarea{font:inherit;max-width:100%}
+button,a.download{border:0;border-radius:9px;padding:9px 14px;cursor:pointer;font-weight:650;background:#e7eff2;color:#244454}
+button{margin:3px 5px 3px 0}nav button{margin:0;background:transparent;flex:1}
+nav button[aria-pressed=true],#v2Speak,#send,#v2Send{background:#085f52;color:white}
+button:disabled{opacity:.5;cursor:default}:focus-visible{outline:3px solid #337bea;outline-offset:3px}
+textarea,select,input[type=number]{background:#f5f8fa;color:inherit;border:1px solid #afc4cf;border-radius:9px;padding:9px}
+textarea{display:block;width:100%;min-height:155px;resize:vertical}label{display:block;margin:12px 0}
+label select,label input{display:block;margin-top:5px}input[type=file]{color:#334e60}
+input::file-selector-button{font:inherit;border:1px solid #afc4cf;border-radius:8px;background:#edf4f6;padding:6px 10px;margin-right:8px}
+#v2Preset,#v2Clone{border-left:3px solid #73b7a9;padding-left:14px;margin:14px 0}
+#v2Preset p,#v2Clone p{font-size:14px}audio{display:block;width:min(100%,560px);margin:12px 0}
+#message{white-space:pre-wrap}.download{display:inline-block;text-decoration:none}
+</style>
+<main>
+<header><h1>Речевая студия</h1><div id="status" role="status">Проверяем сервер…</div></header>
+<nav aria-label="Режим работы">
+<button type="button" data-pane="synthesis" aria-pressed="true">Синтез</button>
+<button type="button" data-pane="recognition" aria-pressed="false">Распознавание</button>
+<button type="button" data-pane="dialogue" aria-pressed="false">Диалог</button>
+</nav>
+<div id="recognition" hidden><section>
+<h2>Речь → текст</h2><p>Qwen3-ASR определяет язык автоматически. GigaAM-v3 распознаёт русскую речь из файла.</p>
+<label>Движок распознавания <select id="asrEngine"><option value="qwen">Qwen3-ASR — автоопределение языка</option><option value="gigaam">GigaAM-v3 — русский язык · MIT</option></select></label>
 <label>Аудио или видео <input id="file" type="file" accept="audio/*,video/*"></label>
 <button id="send">Распознать файл</button><button id="record">Записать с микрофона</button><button id="stop" disabled>Остановить запись</button><button id="sendRecording" disabled>Распознать запись</button>
 <p><button id="liveStart">Начать живое распознавание</button><button id="liveStop" disabled>Завершить живое распознавание</button></p>
-<p><small>Живой режим использует T-one, когда она выбрана; при выборе GigaAM работает Qwen. Qwen показывает предварительный текст примерно после 2 секунд речи, T-one — после определения границы фразы. Последние слова могут измениться. Одна фраза — до 30 секунд; весь сеанс — до 10 минут.</small></p>
+<p><small>Живое распознавание использует Qwen3-ASR. Черновой текст может измениться до финальной расшифровки. Сеанс длится до 10 минут.</small></p>
 <audio id="preview" controls hidden></audio>
 <p><small>Максимум 64 МиБ и 10 минут. Видео: только звуковая дорожка. При первом запросе модель загружается в память. Записи удаляются после обработки.</small></p></section>
-<section><h2>Текст</h2><p id="message"></p><textarea id="result" placeholder="Здесь появится расшифровка"></textarea><button id="copy">Скопировать</button><button id="save">Сохранить TXT</button></section>
-<section><h2>Текст → речь</h2>
-<label>Загрузить текст (.txt, UTF-8) <input id="ttsFile" type="file" accept=".txt,text/plain"></label>
-<label for="ttsText">Текст для озвучивания</label><textarea id="ttsText" maxlength="2000" placeholder="Введите текст или загрузите TXT-файл"></textarea>
-<small id="ttsCount">0 / 2000 символов</small>
-<label>Движок <select id="ttsEngine"><option value="qwen" selected>Qwen3-TTS — встроенные голоса</option><option value="qwen_clone">Qwen Base — мой голос</option></select></label>
-<label>Голос <select id="ttsSpeaker" disabled><option>Загрузка голосов…</option></select></label>
-<div id="qwenCloneOptions" hidden>
-<p id="referenceHint">Выберите сохранённый голос.</p>
-<label id="referenceLabel" for="qwenReferenceText">Что сказано в образце</label>
-<textarea id="qwenReferenceText" maxlength="2000" placeholder="Точная расшифровка выбранного образца. Оставьте пустым для клонирования только по тембру."></textarea>
-<button id="qwenTranscribeReference">Распознать выбранный образец</button>
-<button id="saveReferenceText">Сохранить текст образца</button>
-<p><small>После распознавания проверьте текст и сохраните его один раз для выбранного голоса. Образец WAV и этот текст будут использоваться в следующих запросах без повторной загрузки файла. Qwen сейчас запускается отдельно для каждого запроса, чтобы освобождать видеопамять.</small></p>
-<p id="qwenReferenceMessage" role="status" aria-live="polite"></p>
-</div>
-<details id="voicePanel"><summary>Мои голоса — клонирование по образцу</summary>
-<p>Загрузите чистую запись одного человека без музыки. Используйте свой голос или голос, на использование которого у вас есть разрешение.</p>
-<label>Имя голоса <input id="voiceName" maxlength="60" placeholder="Например, Мой голос"></label>
-<label>Образец: 3–30 секунд, до 16 МиБ <input id="voiceFile" type="file" accept="audio/*"></label>
-<audio id="voicePreview" controls hidden></audio>
-<button id="voiceSave">Сохранить голос</button>
-<p id="voiceMessage" role="status" aria-live="polite"></p>
-<label>Сохранённые голоса <select id="savedVoice"><option value="">Пока нет голосов</option></select></label>
-<button id="voiceListen">Прослушать образец</button><button id="voiceDelete">Удалить выбранный голос</button>
-<p><small>Образец WAV сохраняется на диске D до удаления и используется Qwen Base. Сходство голоса и точность произношения зависят от записи.</small></p>
-</details>
-<button id="ttsGenerate" disabled>Озвучить текст</button><button id="ttsUseTranscript">Взять текст расшифровки</button>
-<p><small id="ttsHint">До 2000 символов. Qwen запускается на GPU отдельно для каждого синтеза. Даты, время и температуры подготавливаются перед озвучиванием. Произношение зависит от голоса.</small></p>
-<p id="ttsMessage" role="status" aria-live="polite"></p>
-<div id="ttsOutput" hidden><audio id="ttsAudio" controls preload="metadata"></audio><a id="ttsDownload" download="speech.wav">Скачать WAV</a></div>
+<section><h2>Текст</h2><p id="message"></p><textarea id="result" placeholder="Здесь появится расшифровка"></textarea><button id="copy">Скопировать</button><button id="save">Сохранить TXT</button></section></div>
+
+
+<section id="synthesis">
+<h2>Текст в речь</h2>
+<label for="v2Text">Текст для озвучивания</label>
+<textarea id="v2Text" maxlength="16000"></textarea>
+<label>Режим <select id="v2Mode"><option value="preset">Классический синтез</option><option value="clone">Клонирование голоса</option></select></label>
+<div id="v2Preset"><p>Qwen3-TTS 1.7B CustomVoice Q8</p><label>Встроенный голос <select id="v2Voice"><option>Aiden</option><option>Serena</option><option>Ryan</option><option>Vivian</option><option>Uncle_Fu</option><option>Dylan</option><option>Eric</option><option>Ono_Anna</option><option>Sohee</option></select></label></div>
+<div id="v2Clone" hidden><p>VoxCPM2 Q4_K</p><label>Аудиообразец <input id="v2Reference" type="file" accept="audio/*"></label>
+<label>Начало образца, с <input id="v2ReferenceStart" type="number" min="0" step="0.1" value="0"></label><p>Используется до 9 секунд с выбранного момента.</p></div>
+<button id="v2Speak">Озвучить</button>
+<p id="v2SpeechStatus" role="status"></p>
+<audio id="v2SpeechAudio" controls hidden></audio>
+<a id="v2Download" class="download" download="speech.wav" hidden>Скачать WAV</a>
 </section>
-<p><small>LLM и прямой диалог пока не подключены. Кэш, окружения и временные данные находятся на D:. Микрофон по сети требует HTTPS.</small></p>
-<script type="module" src="/app.js?v=qwen-only-1"></script></html>
+<section id="dialogue" hidden>
+<h2>Голосовой диалог</h2>
+<p>Начните запись, произнесите реплику и отправьте её. Распознанный текст передаётся настроенному LLM.</p>
+<button id="v2Record">Начать запись</button><button id="v2Send" disabled>Отправить реплику</button>
+<button id="v2Reset">Очистить диалог</button>
+<p id="v2DialogStatus" role="status"></p>
+<div id="v2History" aria-live="polite"></div>
+<audio id="v2DialogAudio" controls hidden></audio>
+</section>
+</main><script type="module" src="/app.js?v=studio-1"></script></html>

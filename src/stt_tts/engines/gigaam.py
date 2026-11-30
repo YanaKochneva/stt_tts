@@ -58,12 +58,12 @@ class GigaAMEngine:
         if self.model is not None:
             return
         if not MANIFEST.is_file():
-            raise RuntimeError("GigaAM не установлена. Запусти scripts/setup-gigaam.ps1")
+            raise RuntimeError("GigaAM не настроена. Проверь models/gigaam-v3.json в каталоге данных.")
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
         source = manifest["source"]
         weights = manifest["weights"]
         if not os.path.isfile(weights) or not os.path.isdir(source):
-            raise RuntimeError("Не найдены файлы GigaAM. Запусти scripts/setup-gigaam.ps1")
+            raise RuntimeError("Не найдены файлы GigaAM по путям из models/gigaam-v3.json.")
         if source not in sys.path:
             sys.path.insert(0, source)
         import gigaam

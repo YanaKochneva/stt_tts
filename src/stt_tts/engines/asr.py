@@ -75,11 +75,11 @@ class Engine:
         from qwen_asr import Qwen3ASRModel
         manifest_path = ROOT / "models/asr.json"
         if not manifest_path.exists():
-            raise RuntimeError("Model not prepared. Run .\\scripts\\download-model.ps1 first.")
+            raise RuntimeError("Model not prepared. Check models/asr.json in the data directory.")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         model_path = Path(manifest["snapshot"])
         if not model_path.is_dir():
-            raise RuntimeError("Model snapshot does not exist; run scripts/download-model.ps1")
+            raise RuntimeError("Model snapshot does not exist. Check the snapshot path in models/asr.json.")
         requested = os.getenv("ASR_DEVICE", "auto")
         self.device = ("cuda:0" if torch.cuda.is_available() else "cpu") if requested == "auto" else requested
         if self.device.startswith("cuda") and not torch.cuda.is_available():

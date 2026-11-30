@@ -7,6 +7,14 @@ import os
 from .config import ROOT
 
 
+def validate_reference_text(value):
+    if not isinstance(value, str) or len(value) > 2000:
+        raise ValueError('Расшифровка образца должна быть текстом до 2000 символов')
+    if any(ord(c) < 32 and c not in '\n\r\t' for c in value):
+        raise ValueError('Расшифровка содержит недопустимые символы')
+    return value.strip()
+
+
 class VoiceStore:
     def __init__(self, root=None):
         self.root = root or ROOT / 'voices'

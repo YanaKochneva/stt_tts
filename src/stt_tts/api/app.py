@@ -14,24 +14,28 @@ from pathlib import Path
 from aiohttp import web
 from ..engines.asr import Engine, MODEL_ID
 from ..engines.gigaam import GigaAMEngine, MODEL_ID as GIGAAM_MODEL_ID
-from ..engines.tone import ToneEngine, MODEL_ID as TONE_MODEL_ID
-from ..engines.tts import TTSEngine, MODEL_ID as TTS_MODEL_ID, SPEAKERS, DEFAULT_SPEAKER, MAX_TEXT, validate, stop_tts_worker
-from ..voices import VoiceStore, decode_reference
-from ..engines.tts import QwenCloneEngine, CLONE_MODEL_ID, validate_reference_text
 from ..streaming import AudioBuffer, MIN_SECONDS, SAMPLE_RATE
+from ..web_speech import register_web_speech
+from ..voices import VoiceStore, decode_reference, validate_reference_text
+
 
 LOG = logging.getLogger("stt_tts")
 WEB = Path(__file__).resolve().parents[1] / "web"
 ENGINE = web.AppKey("engine", Engine)
 GIGAAM = web.AppKey("gigaam", GigaAMEngine)
-TONE = web.AppKey("tone", ToneEngine)
-TTS = web.AppKey("tts", TTSEngine)
 STATE = web.AppKey("state", dict)
 TOKEN = web.AppKey("token", str)
 VOICES = web.AppKey("voices", VoiceStore)
-QWEN_CLONE = web.AppKey('qwen_clone', QwenCloneEngine)
 WARMUP = web.AppKey('warmup', asyncio.Task)
 LIMIT = 64 * 1024 * 1024
+
+# Preserve the discovery response for older clients while these modes are disabled.
+TTS_MODEL_ID = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+SPEAKERS = ("Ryan", "Aiden", "Serena", "Vivian", "Uncle_Fu", "Dylan", "Eric", "Ono_Anna", "Sohee")
+DEFAULT_SPEAKER = "Serena"
+VOSK_MODEL_ID = "alphacep/vosk-tts-ru-multi"
+VOSK_SPEAKERS = ("F01", "F02", "F03", "M01", "M02")
+CPP_PRESET_MODEL_ID = "qwen3-tts-0.6b-customvoice-f16"
 
 
 @web.middleware
@@ -57,11 +61,15 @@ async def errors(request, handler):
 
 
 async def index(request):
-    return web.FileResponse(WEB / "index.html")
+    return web.FileResponse(WEB / "index.html", headers={"Cache-Control": "no-store"})
 
 
 async def app_js(request):
-    return web.FileResponse(WEB / "app.js")
+    return web.FileResponse(WEB / "app.js", headers={"Cache-Control": "no-store"})
+
+
+async def dialog_js(request):
+    return web.FileResponse(WEB / "dialog.js", headers={"Cache-Control": "no-store"})
 
 
 async def pcm_worklet(request):
@@ -71,7 +79,6 @@ async def pcm_worklet(request):
 async def health(request):
     engine = request.app[ENGINE]
     gigaam = request.app[GIGAAM]
-    tone = request.app[TONE]
     return web.json_response({"service": "stt_tts", "model": MODEL_ID,
                              "model_state": engine.state, "device": engine.device,
                              "asr_engines": {
@@ -79,23 +86,53 @@ async def health(request):
                                  "gigaam": {"model": GIGAAM_MODEL_ID, "model_variant": "v3_e2e_rnnt", "license": "MIT",
                                              "installed": (ROOT / "models/gigaam-v3.json").exists(),
                                              "state": gigaam.state, "device": gigaam.device},
-                                 "tone": {"model": TONE_MODEL_ID, "license": "Apache-2.0",
+                                 "tone": {"model": "t-tech/T-one", "license": "Apache-2.0",
                                           "decoder": "greedy_without_kenlm",
-                                          "installed": (ROOT / "models/t-one.json").exists(),
-                                          "state": tone.state, "device": tone.device}},
+                                          "installed": False,
+                                          "state": "not_loaded", "device": "cpu"}},
                              "busy": request.app[STATE]["busy"], "data_root": str(ROOT),
                              "operation": request.app[STATE].get("operation"),
-                             "tts": {"model": TTS_MODEL_ID, "speakers": SPEAKERS, "default_speaker": DEFAULT_SPEAKER, "max_text": MAX_TEXT,
-                                     "installed": (ROOT / "models/tts.json").exists() and (ROOT / "envs/tts/Scripts/python.exe").exists(),
+                             "tts": {"model": TTS_MODEL_ID, "speakers": SPEAKERS, "default_speaker": DEFAULT_SPEAKER, "max_text": 2000,
+                                     "installed": False,
                                      "engines": {
-                                         'qwen_clone': {'label': 'Qwen Base · клонирование · GPU', 'model': CLONE_MODEL_ID,
+                                         'qwen_clone': {'label': 'Qwen Base · клонирование · GPU', 'model': "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
                                                         'speakers': [], 'default_speaker': '',
-                                                        'installed': (ROOT / 'models/qwen-clone.json').exists() and (ROOT / 'envs/tts/Scripts/python.exe').exists()},
+                                                        'installed': False},
                                          "qwen": {"label": "Qwen3-TTS · GPU", "model": TTS_MODEL_ID,
                                                   "speakers": SPEAKERS, "default_speaker": DEFAULT_SPEAKER,
-                                                  "installed": (ROOT / "models/tts.json").exists()},
+                                                  "installed": False},
+                                         "vosk": {"label": "Vosk TTS · русский · CPU", "model": VOSK_MODEL_ID,
+                                                  "speakers": VOSK_SPEAKERS, "default_speaker": "F01",
+                                                  "license": "Apache-2.0", "state": "ready",
+                                                  "installed": False},
+                                         "vosk_stream": {"label": "Vosk TTS · быстрый потоковый · CPU",
+                                                         "model": VOSK_MODEL_ID, "license": "Apache-2.0",
+                                                         "speakers": VOSK_SPEAKERS, "default_speaker": "F01",
+                                                         "streaming": True,
+                                                         "installed": False},
+                                         "chatterbox_v3": {"label": "Chatterbox Multilingual V3 · мой голос",
+                                                            "model": "ResembleAI/chatterbox (Multilingual V3)", "license": "MIT",
+                                                            "languages": "ar da de el en es fi he hi it ja ko ms nl no pl pt ru sv sw tr zh".split(),
+                                                            "speakers": [], "default_speaker": "",
+                                                            "installed": False},
+                                         "qwen_cpp_clone": {"label": "Qwen C++ · потоковый · мой голос",
+                                                            "model": "qwen3-tts-0.6b-f16", "speakers": [], "default_speaker": "",
+                                                            "license": "Apache-2.0", "streaming": True,
+                                                            "installed": False},
+                                         "qwen_cpp": {"label": "Qwen C++ · потоковый · встроенные голоса",
+                                                      "model": CPP_PRESET_MODEL_ID, "speakers": SPEAKERS,
+                                                      "default_speaker": DEFAULT_SPEAKER,
+                                                      "license": "Apache-2.0", "streaming": True,
+                                                      "installed": False},
+                                         "qwen_cpp_gpu": {"label": "Qwen C++ · GPU · плавное воспроизведение",
+                                                          "model": CPP_PRESET_MODEL_ID, "speakers": SPEAKERS,
+                                                          "default_speaker": DEFAULT_SPEAKER,
+                                                          "license": "Apache-2.0", "streaming": True,
+                                                          "installed": False},
                                      }},
-                             "features": {"stt": True, "streaming_stt": True, "tts": True, "voice_cloning": True, "live_dialog": False},
+                             "features": {"stt": True, "streaming_stt": True, "tts": False, "voice_cloning": False,
+                                          "live_dialog": False, "dialog_configured": False,
+                                          "dialog_model": os.getenv("AITUNNEL_MODEL", "gemma-4-26b-a4b-it")},
                              "simulated": False})
 
 
@@ -137,12 +174,14 @@ async def transcribe(request):
                         asr_engine = value
             if not path or not total:
                 raise ValueError("Выбери непустой аудио- или видеофайл")
-            if asr_engine not in {"qwen", "gigaam", "tone"}:
-                raise ValueError("Доступны Qwen3-ASR, GigaAM-v3 и T-one")
+            if asr_engine == "tone":
+                if context:
+                    raise ValueError("T-one не поддерживает текстовую подсказку")
+                return web.json_response({"error": "T-one отключён в этом сервисе."}, status=503)
+            if asr_engine not in {"qwen", "gigaam"}:
+                raise ValueError("Доступны Qwen3-ASR и GigaAM-v3")
+
             def run_asr():
-                if asr_engine == "tone":
-                    return request.app[TONE].transcribe(path, context=context)
-                stop_tts_worker()
                 if asr_engine == "gigaam":
                     request.app[ENGINE].unload()
                     return request.app[GIGAAM].transcribe(path, context=context)
@@ -193,20 +232,16 @@ async def stream_transcribe(request):
             if not isinstance(context, str) or len(context) > 2000:
                 raise ValueError("Слишком длинная контекстная подсказка")
             stream_engine = config.get("engine", "qwen")
-            if stream_engine not in {"qwen", "tone"}:
-                raise ValueError("Живое распознавание поддерживает Qwen и T-one")
             if stream_engine == "tone":
-                if context:
-                    raise ValueError("T-one не поддерживает текстовую подсказку")
-                await ws.send_json({"type": "ready", "model": TONE_MODEL_ID, "sample_rate": SAMPLE_RATE})
-                return await stream_tone_session(request, ws)
+                raise ValueError("T-one отключён в этом сервисе.")
+            if stream_engine != "qwen":
+                raise ValueError("Живое распознавание поддерживает Qwen3-ASR")
             await ws.send_json({"type": "ready", "model": MODEL_ID, "sample_rate": SAMPLE_RATE})
         except (ValueError, json.JSONDecodeError, asyncio.TimeoutError) as exc:
             await ws.send_json({"type": "error", "error": str(exc)})
             return ws
 
         async def recognize(samples, final, phrase):
-            await asyncio.to_thread(stop_tts_worker)
             await asyncio.to_thread(request.app[GIGAAM].unload)
             result = await asyncio.to_thread(request.app[ENGINE].transcribe_pcm, samples, context)
             if not ws.closed:
@@ -272,165 +307,20 @@ async def stream_transcribe(request):
     return ws
 
 
-async def stream_tone_session(request, ws):
-    """Pass microphone PCM to T-one's stateful 300 ms pipeline."""
-    tone = request.app[TONE]
-    session = await asyncio.to_thread(tone.start_stream)
-    utterance_id = 0
-    total_samples = 0
-    while not ws.closed:
-        try:
-            message = await asyncio.wait_for(ws.receive(), timeout=45)
-        except asyncio.TimeoutError:
-            await ws.send_json({"type": "error", "error": "Поток закрыт после 45 секунд без звука"})
-            break
-        if message.type == web.WSMsgType.BINARY:
-            if len(message.data) > SAMPLE_RATE * 2:
-                raise ValueError("Аудиопорция должна быть не длиннее одной секунды")
-            total_samples += len(message.data) // 2
-            if total_samples > 600 * SAMPLE_RATE:
-                raise ValueError("Максимум 10 минут аудио за сеанс")
-            partial = await asyncio.to_thread(tone.feed_stream, session, message.data)
-            if partial:
-                await ws.send_json({"type": "partial", "utterance_id": utterance_id,
-                                    "text": partial, "language": "Russian",
-                                    "audio_seconds": round(session["samples"] / SAMPLE_RATE, 3),
-                                    "processing_seconds": round(session["processing"], 3)})
-        elif message.type == web.WSMsgType.TEXT:
-            command = json.loads(message.data)
-            if not isinstance(command, dict) or command.get("type") not in {"flush", "stop"}:
-                raise ValueError("Неизвестная команда потока")
-            if session["samples"]:
-                result = await asyncio.to_thread(tone.finish_stream, session)
-                await ws.send_json({"type": "final", "utterance_id": utterance_id,
-                                    "language": "Russian", **result})
-                utterance_id += 1
-                session = await asyncio.to_thread(tone.start_stream)
-            if command["type"] == "stop":
-                await ws.send_json({"type": "stopped"})
-                break
-        elif message.type in {web.WSMsgType.CLOSE, web.WSMsgType.CLOSED, web.WSMsgType.ERROR}:
-            break
-    return ws
-
-
-async def synthesize(request):
-    if request.app[STATE]["busy"]:
-        return web.json_response({"error": "Сервис занят распознаванием или синтезом. Дождись завершения."}, status=429)
-    request.app[STATE]["busy"] = True
-    request.app[STATE]["operation"] = "tts"
-    try:
-        if request.content_type != "application/json":
-            raise ValueError("Ожидается JSON с полями text и speaker")
-        body = bytearray()
-        async for chunk in request.content.iter_chunked(8192):
-            body.extend(chunk)
-            if len(body) > 65536:
-                raise ValueError("Слишком большой запрос синтеза")
-        data = json.loads(body)
-        if not isinstance(data, dict):
-            raise ValueError("Ожидается JSON-объект")
-        engine_name = data.get("engine", "qwen")
-        if not isinstance(engine_name, str) or engine_name not in {'qwen', 'qwen_clone'}:
-            raise ValueError('Выбери Qwen с готовым или пользовательским голосом')
-        speaker = data.get("speaker", DEFAULT_SPEAKER)
-        allowed = () if engine_name == 'qwen_clone' else SPEAKERS
-        if engine_name == 'qwen_clone' and isinstance(speaker, str) and speaker.startswith('clone-'):
-            request.app[VOICES].get(speaker)
-            allowed = (*allowed, speaker)
-        text = validate(data.get("text"), speaker, speakers=allowed)
-        ref_text = validate_reference_text(data.get('ref_text', '')) if engine_name == 'qwen_clone' else ''
-        if engine_name == 'qwen_clone' and not ref_text:
-            ref_text = validate_reference_text(request.app[VOICES].get(speaker).get('ref_text', ''))
-
-        def run():
-            request.app[ENGINE].unload()
-            request.app[GIGAAM].unload()
-            if engine_name == 'qwen_clone':
-                return request.app[QWEN_CLONE].synthesize(text, speaker, ref_text=ref_text)
-            return request.app[TTS].synthesize(text, speaker)
-
-        task = asyncio.create_task(asyncio.to_thread(run))
-        try:
-            audio, metadata = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            with contextlib.suppress(Exception):
-                await task
-            raise
-        metadata["engine"] = engine_name
-        return web.Response(body=audio, content_type="audio/wav", headers={
-            "Content-Disposition": 'attachment; filename="speech.wav"',
-            "Cache-Control": "no-store", "X-TTS-Metadata": json.dumps(metadata),
-        })
-    finally:
-        request.app[STATE]["busy"] = False
-        request.app[STATE]["operation"] = None
-
-
-async def clone_once(request):
-    """One-off text + voice sample -> WAV, without saving a voice profile."""
+async def disabled_speech(request):
     if request.app[STATE]["busy"]:
         return web.json_response({"error": "Сервис занят. Дождись завершения."}, status=429)
-    request.app[STATE].update(busy=True, operation="tts")
-    try:
-        if request.content_type != "multipart/form-data":
-            raise ValueError("Ожидается multipart/form-data с text и file")
-        with tempfile.TemporaryDirectory(prefix="clone-request-", dir=ROOT / "tmp") as directory:
-            folder = Path(directory)
-            reader = await request.multipart()
-            text, ref_text, sample, total = None, "", None, 0
-            while (part := await reader.next()) is not None:
-                if part.name == "file":
-                    if sample is not None:
-                        raise ValueError("Разрешён один образец голоса")
-                    sample = folder / "reference.media"
-                    with sample.open("wb") as output:
-                        while chunk := await part.read_chunk():
-                            total += len(chunk)
-                            if total > 16 * 1024 * 1024:
-                                raise ValueError("Образец должен быть меньше 16 МиБ")
-                            output.write(chunk)
-                elif part.name in {"text", "ref_text"}:
-                    raw = bytearray()
-                    while chunk := await part.read_chunk():
-                        raw.extend(chunk)
-                        if len(raw) > 8192:
-                            raise ValueError("Слишком длинное текстовое поле")
-                    try:
-                        value = raw.decode("utf-8")
-                    except UnicodeDecodeError as exc:
-                        raise ValueError("Текст должен быть в UTF-8") from exc
-                    if part.name == "text":
-                        text = value
-                    else:
-                        ref_text = value
-            text = validate(text, "one-off", speakers=("one-off",))
-            ref_text = validate_reference_text(ref_text)
-            if sample is None or not total:
-                raise ValueError("Добавь непустой образец голоса")
+    return web.json_response({"error": "Синтез на порту 8090 отключён."}, status=503)
 
-            def run():
-                _, reference, _ = decode_reference(sample)
-                wav = folder / "reference.wav"
-                wav.write_bytes(reference)
-                request.app[ENGINE].unload()
-                request.app[GIGAAM].unload()
-                return request.app[QWEN_CLONE].synthesize_reference(text, wav, ref_text)
 
-            task = asyncio.create_task(asyncio.to_thread(run))
-            try:
-                audio, metadata = await asyncio.shield(task)
-            except asyncio.CancelledError:
-                with contextlib.suppress(Exception):
-                    await task
-                raise
-            metadata["engine"] = "qwen_clone"
-            return web.Response(body=audio, content_type="audio/wav", headers={
-                "Content-Disposition": 'attachment; filename="speech.wav"',
-                "Cache-Control": "no-store", "X-TTS-Metadata": json.dumps(metadata),
-            })
-    finally:
-        request.app[STATE].update(busy=False, operation=None)
+async def disabled_dialog(request):
+    if request.app[STATE]["busy"]:
+        return web.json_response({"error": "Сервис занят"}, status=429)
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
+    await ws.send_json({"type": "error", "error": "Голосовой диалог на порту 8090 отключён."})
+    await ws.close()
+    return ws
 
 
 async def voice_list(request):
@@ -510,32 +400,30 @@ async def voice_add(request):
         request.app[STATE].update(busy=False, operation=None)
 
 
-def create_app(engine=None, tts=None, voices=None, qwen_clone=None, gigaam=None, tone=None):
+def create_app(engine=None, voices=None, gigaam=None):
     app = web.Application(middlewares=[errors], client_max_size=LIMIT)
     app[ENGINE] = engine or Engine()
     app[GIGAAM] = gigaam or GigaAMEngine()
-    app[TONE] = tone or ToneEngine()
-    app[TTS] = tts or TTSEngine()
     app[VOICES] = voices or VoiceStore()
-    app[QWEN_CLONE] = qwen_clone or QwenCloneEngine(app[VOICES])
     app[STATE] = {"busy": False}
     app[TOKEN] = ApiConfig.from_env().token
     app.router.add_get("/", index)
     app.router.add_get("/app.js", app_js)
+    app.router.add_get("/dialog.js", dialog_js)
     app.router.add_get("/pcm-worklet.js", pcm_worklet)
     app.router.add_get("/health", health)
+    register_web_speech(app, STATE, GIGAAM, ENGINE)
     app.router.add_post("/api/transcribe", transcribe)
     app.router.add_get("/api/stream", stream_transcribe)
-    app.router.add_post("/api/tts", synthesize)
-    app.router.add_post("/api/tts/clone", clone_once)
+    app.router.add_get("/api/dialog", disabled_dialog)
+    app.router.add_post("/api/tts", disabled_speech)
+    app.router.add_post("/api/tts/stream", disabled_speech)
+    app.router.add_post("/api/tts/clone", disabled_speech)
     app.router.add_get('/api/voices', voice_list)
     app.router.add_post('/api/voices', voice_add)
     app.router.add_get('/api/voices/{key}/audio', voice_audio)
     app.router.add_delete('/api/voices/{key}', voice_delete)
     app.router.add_put('/api/voices/{key}/transcript', voice_reference_text)
-    async def cleanup_tts(application):
-        await asyncio.to_thread(stop_tts_worker)
-    app.on_cleanup.append(cleanup_tts)
     if isinstance(app[ENGINE], Engine) and os.getenv("ASR_PRELOAD", "1") != "0" and (ROOT / "models/asr.json").exists():
         async def preload(application):
             async def run():
@@ -560,7 +448,8 @@ def main():
     settings = ApiConfig.from_env()
     if settings.host not in {"127.0.0.1", "localhost", "::1"} and not settings.token:
         raise SystemExit("Для сетевого доступа установи API_TOKEN и HTTPS-прокси")
-    web.run_app(create_app(), host=settings.host, port=settings.port)
+    app = create_app()
+    web.run_app(app, host=settings.host, port=settings.port)
 
 
 if __name__ == "__main__":

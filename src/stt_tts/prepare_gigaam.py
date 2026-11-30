@@ -36,7 +36,7 @@ def download_weights(target):
 def main():
     configure()
     if not SOURCE.is_dir():
-        raise RuntimeError("Сначала запусти scripts/setup-gigaam.ps1")
+        raise RuntimeError("Не найден каталог исходников GigaAM в tools/gigaam.")
     actual = subprocess.check_output(["git", "-C", str(SOURCE), "rev-parse", "HEAD"], text=True).strip()
     if actual != REVISION:
         raise RuntimeError(f"Неожиданная версия исходников GigaAM: {actual}")

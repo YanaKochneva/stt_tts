@@ -1,1 +1,1 @@
-"""Local Qwen ASR and TTS engines."""
+"""Local Qwen3-ASR and GigaAM speech recognition engines."""
