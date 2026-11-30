@@ -28,6 +28,7 @@ input::file-selector-button{font:inherit;border:1px solid #afc4cf;border-radius:
 <nav aria-label="Режим работы">
 <button type="button" data-pane="synthesis" aria-pressed="true">Синтез</button>
 <button type="button" data-pane="recognition" aria-pressed="false">Распознавание</button>
+<button type="button" data-pane="speakers" aria-pressed="false">Спикеры</button>
 <button type="button" data-pane="dialogue" aria-pressed="false">Диалог</button>
 </nav>
 <div id="recognition" hidden><section>
@@ -47,13 +48,42 @@ input::file-selector-button{font:inherit;border:1px solid #afc4cf;border-radius:
 <label for="v2Text">Текст для озвучивания</label>
 <textarea id="v2Text" maxlength="16000"></textarea>
 <label>Режим <select id="v2Mode"><option value="preset">Классический синтез</option><option value="clone">Клонирование голоса</option></select></label>
-<div id="v2Preset"><p>Qwen3-TTS 1.7B CustomVoice Q8</p><label>Встроенный голос <select id="v2Voice"><option>Aiden</option><option>Serena</option><option>Ryan</option><option>Vivian</option><option>Uncle_Fu</option><option>Dylan</option><option>Eric</option><option>Ono_Anna</option><option>Sohee</option></select></label></div>
+<div id="v2Preset"><p>Qwen3-TTS 1.7B CustomVoice Q8</p><label>Встроенный голос <select id="v2Voice"><option>Aiden</option><option>Serena</option><option>Ryan</option><option>Vivian</option><option>Uncle_Fu</option><option>Dylan</option><option>Eric</option><option>Ono_Anna</option><option>Sohee</option></select></label>
+<label>Интонация всего текста <select id="v2Intonation">
+<option value="neutral">По умолчанию</option><option value="calm">Спокойная</option>
+<option value="friendly">Дружелюбная</option><option value="strict">Строгая</option>
+<option value="angry">Злая</option></select></label></div>
 <div id="v2Clone" hidden><p>VoxCPM2 Q4_K</p><label>Аудиообразец <input id="v2Reference" type="file" accept="audio/*"></label>
 <label>Начало образца, с <input id="v2ReferenceStart" type="number" min="0" step="0.1" value="0"></label><p>Используется до 9 секунд с выбранного момента.</p></div>
+<details id="v2MarkupPanel"><summary>Настроить произношение и паузы</summary>
+<label><input type="checkbox" id="v2UseSsml" style="display:inline"> Озвучить текст с разметкой SSML</label>
+<div id="v2MarkupTools" hidden>
+<p>Выделите слово внутри текста и задайте произношение или ударение. Для паузы поставьте курсор между словами.</p>
+<label for="v2Markup">Текст с разметкой</label>
+<textarea id="v2Markup" maxlength="16000" spellcheck="false"></textarea>
+<label for="v2Alias">Как произнести выделенное слово</label>
+<input id="v2Alias" type="text" placeholder="Например, эм фэ цэ">
+<button type="button" id="v2Sub">Применить произношение</button>
+<button type="button" id="v2Stress">Выбрать ударение</button>
+<span id="v2StressChoices"></span>
+<label for="v2Pause">Пауза, мс</label>
+<input id="v2Pause" type="number" min="0" max="10000" value="300">
+<button type="button" id="v2Break">Вставить паузу</button>
+<p id="v2MarkupStatus" role="status"></p>
+</div></details>
 <button id="v2Speak">Озвучить</button>
 <p id="v2SpeechStatus" role="status"></p>
 <audio id="v2SpeechAudio" controls hidden></audio>
 <a id="v2Download" class="download" download="speech.wav" hidden>Скачать WAV</a>
+</section>
+<section id="speakers" hidden>
+<h2>Кто и когда говорил</h2>
+<p>Nemotron 3 Q8 определяет интервалы речи и присваивает каждому говорящему номер.</p>
+<label>Аудио или видео до 10 минут <input id="speakerFile" type="file" accept="audio/*,video/*"></label>
+<button type="button" id="speakerSend">Определить спикеров</button>
+<p id="speakerStatus" role="status"></p>
+<ol id="speakerSegments"></ol>
+<a id="speakerDownload" class="download" download="speakers.rttm" hidden>Скачать RTTM</a>
 </section>
 <section id="dialogue" hidden>
 <h2>Голосовой диалог</h2>
@@ -64,4 +94,4 @@ input::file-selector-button{font:inherit;border:1px solid #afc4cf;border-radius:
 <div id="v2History" aria-live="polite"></div>
 <audio id="v2DialogAudio" controls hidden></audio>
 </section>
-</main><script type="module" src="/app.js?v=studio-1"></script></html>
+</main><script type="module" src="/app.js?v=studio-5"></script></html>

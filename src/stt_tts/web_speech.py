@@ -8,6 +8,8 @@ import os
 import math
 from pathlib import Path
 import tempfile
+import shutil
+import wave
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from fastapi import HTTPException, UploadFile
@@ -25,17 +27,54 @@ def synthesis():
     return module
 
 
-def render(text, voice, sample=None, reference_start=0):
+def render(text, voice, sample=None, reference_start=0, intonation='neutral', ssml=False):
     model = synthesis()
     try:
         if sample is None:
-            return model.speech(mode="preset", text=text, voice=voice, reference=None, reference_start=0).body
+            return model.speech(mode="preset", text=text, voice=voice, reference=None, reference_start=0,
+                                intonation=intonation, ssml=ssml).body
         upload = UploadFile(file=sample.file, filename=sample.filename)
-        return model.speech(mode="clone", text=text, voice=voice, reference=upload, reference_start=reference_start).body
+        return model.speech(mode="clone", text=text, voice=voice, reference=upload, reference_start=reference_start,
+                            ssml=ssml).body
     except HTTPException as exc:
         if exc.status_code in {400, 422}:
             raise ValueError(str(exc.detail)) from exc
         raise RuntimeError(str(exc.detail)) from exc
+
+
+def detect_speakers(sample):
+    engine = synthesis()
+    project = engine.PROJECT
+    with tempfile.TemporaryDirectory(prefix="stt-speakers-") as folder:
+        folder = Path(folder)
+        upload = folder / "input"
+        audio = folder / "speech.wav"
+        rttm = folder / "speakers.rttm"
+        with upload.open("wb") as output:
+            shutil.copyfileobj(sample.file, output)
+        try:
+            engine.run([str(engine.FFMPEG), "-nostdin", "-v", "error", "-i", str(upload),
+                        "-vn", "-t", "601", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                        str(audio)], timeout=120)
+        except RuntimeError as error:
+            raise ValueError("Не удалось прочитать звуковую дорожку.") from error
+        with wave.open(str(audio), "rb") as wav:
+            duration = wav.getnframes() / wav.getframerate()
+        if not 0 < duration <= 600:
+            raise ValueError("Загрузите запись длительностью до 10 минут.")
+        engine.run([str(project / "tools/nemo-speech/bin/nemo-speech.exe"), "diarize", str(audio),
+                    "--model", str(project / "models/nemotron-3-diarization/Nemotron-3-Diarization.q8_0.gguf"),
+                    "--device", "cpu", "--preset", "v3-offline", "--format", "rttm",
+                    "--output", str(rttm)], timeout=900)
+        raw = rttm.read_text(encoding="utf-8")
+        segments = []
+        for line in raw.splitlines():
+            fields = line.split()
+            if fields and fields[0] == "SPEAKER":
+                start = float(fields[3])
+                segments.append({"start": start, "end": round(start + float(fields[4]), 3),
+                                 "speaker": fields[7]})
+        return {"segments": sorted(segments, key=lambda row: row["start"]), "rttm": raw}
 
 
 async def finish_worker(function, *arguments):
@@ -75,7 +114,9 @@ def register_web_speech(app, state_key, gigaam_key, engine_key):
                 if not math.isfinite(start) or start < 0:
                     raise ValueError("Начало образца должно быть неотрицательным.")
             wav = await finish_worker(render, text, str(form.get("voice", "Aiden")),
-                                      sample if mode == "clone" else None, start)
+                                      sample if mode == "clone" else None, start,
+                                      form.get("intonation", "neutral"),
+                                      form.get("ssml") == "true")
             return web.Response(body=wav, content_type="audio/wav", headers={"Cache-Control": "no-store"})
         finally:
             app[state_key].update(busy=False, operation=None)
@@ -134,5 +175,18 @@ def register_web_speech(app, state_key, gigaam_key, engine_key):
         finally:
             app[state_key].update(busy=False, operation=None)
 
+    async def speakers(request):
+        if app[state_key]["busy"]:
+            return web.json_response({"error": "Сервис занят"}, status=429)
+        app[state_key].update(busy=True, operation="speakers")
+        try:
+            sample = (await request.post()).get("audio")
+            if not isinstance(sample, web.FileField):
+                raise ValueError("Выберите аудио или видео.")
+            return web.json_response(await finish_worker(detect_speakers, sample))
+        finally:
+            app[state_key].update(busy=False, operation=None)
+
+    app.router.add_post("/api/v2/speakers", speakers)
     app.router.add_post("/api/v2/speech", speech)
     app.router.add_post("/api/v2/dialog", dialogue)

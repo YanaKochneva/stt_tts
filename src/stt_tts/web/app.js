@@ -124,9 +124,69 @@ function updateSpeechMode() {
 }
 $('v2Mode').onchange = updateSpeechMode;
 updateSpeechMode();
+const xmlText = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const markup = $('v2Markup');
+$('v2UseSsml').onchange = () => {
+ $('v2MarkupTools').hidden = !$('v2UseSsml').checked;
+ if (!markup.value) {
+  markup.value = '<speak>\n' + xmlText($('v2Text').value) + '\n</speak>';
+  markup.setSelectionRange(8, 8);
+ }
+};
+const markupStatus = message => { $('v2MarkupStatus').textContent = message; };
+function selectedWord() {
+ const word = markup.value.slice(markup.selectionStart, markup.selectionEnd);
+ if (!word.trim() || /[<>]/.test(word)) {
+  markupStatus('Выделите слово или фразу без тегов.');
+  return null;
+ }
+ return word;
+}
+function substitute(word, alias, start = markup.selectionStart, end = markup.selectionEnd) {
+ markup.setRangeText('<sub alias="' + xmlText(alias) + '">' + word + '</sub>', start, end, 'end');
+ $('v2StressChoices').replaceChildren();
+ markupStatus('');
+ markup.focus();
+}
+$('v2Sub').onclick = () => {
+ const word = selectedWord(), alias = $('v2Alias').value.trim();
+ if (!word) return;
+ if (!alias) { markupStatus('Введите вариант произношения.'); return; }
+ substitute(word, alias);
+};
+$('v2Stress').onclick = () => {
+ const word = selectedWord(), choices = $('v2StressChoices');
+ choices.replaceChildren();
+ if (!word) return;
+ if (!/^[а-яё-]+$/i.test(word)) { markupStatus('Выделите одно русское слово.'); return; }
+ const positions = [...word.matchAll(/[аеёиоуыэюя]/gi)];
+ if (!positions.length) { markupStatus('В выделенном слове нет гласных.'); return; }
+ const start = markup.selectionStart, end = markup.selectionEnd, original = markup.value;
+ for (const {index} of positions) {
+  const alias = word.slice(0, index + 1) + '\u0301' + word.slice(index + 1);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = alias;
+  button.onclick = () => {
+   if (markup.value !== original) { choices.replaceChildren(); markupStatus('Выделите слово заново.'); return; }
+   substitute(word, alias, start, end);
+  };
+  choices.append(button);
+ }
+ markupStatus('Выберите ударную гласную.');
+};
+$('v2Break').onclick = () => {
+ const pause = $('v2Pause');
+ if (pause.value === '' || !pause.checkValidity()) { markupStatus('Укажите паузу от 0 до 10 000 мс.'); return; }
+ markup.setRangeText('<break time="' + pause.value + 'ms"/>', markup.selectionEnd, markup.selectionEnd, 'end');
+ markupStatus('');
+ markup.focus();
+};
 $('v2Speak').onclick = async () => {
  const status = $('v2SpeechStatus'), form = new FormData();
- const text = $('v2Text').value.trim();
+ const useSsml = $('v2UseSsml').checked;
+ const text = (useSsml ? markup : $('v2Text')).value.trim();
+ if (useSsml) form.set('ssml','true');
  if (!text) { status.textContent = 'Введите текст.'; return; }
  form.set('text',text);
  const mode = $('v2Mode').value;
@@ -139,6 +199,7 @@ $('v2Speak').onclick = async () => {
   form.set('reference_start',start.value || '0');
  } else {
   form.set('voice',$('v2Voice').value);
+  form.set('intonation',$('v2Intonation').value);
  }
  $('v2Speak').disabled = true;
  status.textContent = 'Озвучиваю…';
@@ -206,6 +267,35 @@ $('v2Reset').onclick = () => {
  $('v2DialogStatus').textContent = '';
 };
 
+
+let speakerResultUrl;
+$('speakerSend').onclick = async () => {
+ const file = $('speakerFile').files[0], status = $('speakerStatus');
+ if (!file) { status.textContent = 'Выберите запись.'; return; }
+ if (file.size > 64 * 1024 * 1024) { status.textContent = 'Запись должна быть не больше 64 МиБ.'; return; }
+ const form = new FormData();
+ form.set('audio', file);
+ $('speakerSend').disabled = true;
+ $('speakerSegments').replaceChildren();
+ $('speakerDownload').hidden = true;
+ status.textContent = 'Определяю спикеров…';
+ try {
+  const {segments, rttm} = await (await v2Request('/api/v2/speakers', form)).json();
+  const names = new Map();
+  for (const segment of segments) {
+   if (!names.has(segment.speaker)) names.set(segment.speaker, names.size + 1);
+   const row = document.createElement('li');
+   row.textContent = `Спикер ${names.get(segment.speaker)} · ${segment.start.toFixed(2)}–${segment.end.toFixed(2)} с`;
+   $('speakerSegments').append(row);
+  }
+  status.textContent = segments.length ? `Спикеров: ${names.size} · интервалов: ${segments.length}` : 'Речь не обнаружена.';
+  if (speakerResultUrl) URL.revokeObjectURL(speakerResultUrl);
+  speakerResultUrl = URL.createObjectURL(new Blob([rttm], {type:'text/plain'}));
+  $('speakerDownload').href = speakerResultUrl;
+  $('speakerDownload').hidden = !segments.length;
+ } catch (error) { status.textContent = error.message; }
+ finally { $('speakerSend').disabled = false; refresh(); }
+};
 
 const tabs = document.querySelectorAll('nav [data-pane]');
 for (const tab of tabs) {
