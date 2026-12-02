@@ -17,7 +17,7 @@ from fastapi import HTTPException, UploadFile
 
 @lru_cache(maxsize=1)
 def synthesis():
-    default = Path.home() / "Documents/ChatGPT/stt/voice-service-v2/speech_ui.py"
+    default = Path(__file__).with_name("speech_ui.py")
     path = Path(os.getenv("STT_V2_SPEECH_MODULE", str(default)))
     if not path.is_file():
         raise RuntimeError("Не найден модуль озвучки v2. Проверьте STT_V2_SPEECH_MODULE.")
@@ -27,12 +27,12 @@ def synthesis():
     return module
 
 
-def render(text, voice, sample=None, reference_start=0, intonation='neutral', ssml=False):
+def render(text, voice, sample=None, reference_start=0, intonation='neutral', ssml=False, preview=False, qwen_options=None, timeline=None):
     model = synthesis()
     try:
         if sample is None:
             return model.speech(mode="preset", text=text, voice=voice, reference=None, reference_start=0,
-                                intonation=intonation, ssml=ssml).body
+                                intonation=intonation, ssml=ssml, preview=preview, timeline=timeline, **(qwen_options or {})).body
         upload = UploadFile(file=sample.file, filename=sample.filename)
         return model.speech(mode="clone", text=text, voice=voice, reference=upload, reference_start=reference_start,
                             ssml=ssml).body
@@ -113,10 +113,24 @@ def register_web_speech(app, state_key, gigaam_key, engine_key):
                     raise ValueError("Укажите начало образца в секундах.") from error
                 if not math.isfinite(start) or start < 0:
                     raise ValueError("Начало образца должно быть неотрицательным.")
+            qwen_options = {}
+            if mode == "preset":
+                try:
+                    qwen_options = {"chunk_chars": int(form.get("chunk_chars", 100)),
+                                    "temperature": float(form.get("temperature", 0.9)),
+                                    "seed": int(form.get("seed", 42))}
+                except (TypeError, ValueError) as error:
+                    raise ValueError("Проверьте настройки стабильности озвучки.") from error
+            await finish_worker(app[engine_key].unload)
+            await finish_worker(app[gigaam_key].unload)
+            timeline = [] if mode == 'preset' and form.get('editor') == 'true' else None
             wav = await finish_worker(render, text, str(form.get("voice", "Aiden")),
                                       sample if mode == "clone" else None, start,
                                       form.get("intonation", "neutral"),
-                                      form.get("ssml") == "true")
+                                      form.get("ssml") == "true", form.get("preview") == "true", qwen_options, timeline)
+            if timeline is not None:
+                return web.json_response({"wav": base64.b64encode(wav).decode("ascii"),
+                                          "blocks": timeline}, headers={"Cache-Control": "no-store"})
             return web.Response(body=wav, content_type="audio/wav", headers={"Cache-Control": "no-store"})
         finally:
             app[state_key].update(busy=False, operation=None)

@@ -121,6 +121,7 @@ function updateSpeechMode() {
  const clone = $('v2Mode').value === 'clone';
  $('v2Preset').hidden = clone;
  $('v2Clone').hidden = !clone;
+ $('v2Preview').hidden = $('v2Retake').hidden = clone;
 }
 $('v2Mode').onchange = updateSpeechMode;
 updateSpeechMode();
@@ -182,11 +183,15 @@ $('v2Break').onclick = () => {
  markupStatus('');
  markup.focus();
 };
-$('v2Speak').onclick = async () => {
+let lastPreviewUrl;
+async function synthesizeText(preview = false, retake = false) {
  const status = $('v2SpeechStatus'), form = new FormData();
  const useSsml = $('v2UseSsml').checked;
- const text = (useSsml ? markup : $('v2Text')).value.trim();
+ const input = useSsml ? markup : $('v2Text');
+ const selection = preview ? input.value.slice(input.selectionStart, input.selectionEnd).trim() : '';
+ const text = selection ? (useSsml ? '<speak>' + selection + '</speak>' : selection) : input.value.trim();
  if (useSsml) form.set('ssml','true');
+ if (preview) form.set('preview','true');
  if (!text) { status.textContent = 'Введите текст.'; return; }
  form.set('text',text);
  const mode = $('v2Mode').value;
@@ -198,20 +203,48 @@ $('v2Speak').onclick = async () => {
   form.set('reference',sample);
   form.set('reference_start',start.value || '0');
  } else {
+  if (!preview) form.set('editor','true');
   form.set('voice',$('v2Voice').value);
   form.set('intonation',$('v2Intonation').value);
+  form.set('chunk_chars',$('v2Chunk').value);
+  form.set('temperature',$('v2Temperature').value);
+  const seed = $('v2Seed');
+  if (retake) seed.value = (Number(seed.value) + 1) >>> 0;
+  if (!seed.checkValidity()) { seed.reportValidity(); return; }
+  form.set('seed',seed.value);
  }
- $('v2Speak').disabled = true;
+ $('v2Speak').disabled = $('v2Preview').disabled = $('v2Retake').disabled = true;
  status.textContent = 'Озвучиваю…';
  try {
   const result = await v2Request('/api/v2/speech',form);
-  v2Play('v2SpeechAudio',await result.blob());
+  let audio;
+  if (!preview && mode === 'preset') {
+   const {wav, blocks} = await result.json();
+   audio = new Blob([Uint8Array.fromBase64(wav)], {type:'audio/wav'});
+   await openTakeEditor(audio, blocks, form);
+  } else {
+   audio = await result.blob();
+   if (!preview) { takeEdit = null; $('v2Editor').hidden = true; }
+  }
+  if (preview) {
+   const previous = $('v2PreviousAudio');
+   if (previous.src.startsWith('blob:')) URL.revokeObjectURL(previous.src);
+   if (lastPreviewUrl) previous.src = lastPreviewUrl;
+   $('v2Comparison').hidden = !lastPreviewUrl;
+   lastPreviewUrl = URL.createObjectURL(audio);
+  } else {
+   $('v2Comparison').hidden = true;
+  }
+  v2Play('v2SpeechAudio',audio);
   $('v2Download').href = $('v2SpeechAudio').src;
   $('v2Download').hidden = false;
-  status.textContent = 'Готово.';
+  status.textContent = preview ? 'Пробный фрагмент готов.' : 'Готово.';
  } catch (error) { status.textContent = error.message; }
- finally { $('v2Speak').disabled = false; }
-};
+ finally { $('v2Speak').disabled = $('v2Preview').disabled = $('v2Retake').disabled = false; }
+}
+$('v2Speak').onclick = () => synthesizeText();
+$('v2Preview').onclick = () => synthesizeText(true);
+$('v2Retake').onclick = () => synthesizeText(true, true);
 $('v2Record').onclick = async () => {
  const status = $('v2DialogStatus');
  $('v2Record').disabled = true;
@@ -297,6 +330,152 @@ $('speakerSend').onclick = async () => {
  finally { $('speakerSend').disabled = false; refresh(); }
 };
 
+let takeEdit;
+function decodePcm(buffer) {
+ const v = new DataView(buffer);
+ const tag = offset => String.fromCharCode(...new Uint8Array(buffer, offset, 4));
+ let rate = 0;
+ for (let offset = 12; offset + 8 <= buffer.byteLength;) {
+  const size = v.getUint32(offset + 4, true);
+  if (offset + 8 + size > buffer.byteLength) break;
+  if (tag(offset) === 'fmt ' && size >= 16) {
+   if (v.getUint16(offset+8,true)!==1 || v.getUint16(offset+10,true)!==1 || v.getUint16(offset+22,true)!==16) break;
+   rate = v.getUint32(offset+12,true);
+  }
+  if (tag(offset) === 'data' && rate && size % 2 === 0) return {rate, pcm:new Int16Array(buffer.slice(offset+8, offset+8+size))};
+  offset += 8 + size + (size % 2);
+ }
+ throw new Error('Редактору нужен моно PCM WAV 16 бит.');
+}
+function pcmBlob(samples, rate) {
+ const buffer = new ArrayBuffer(44 + samples.byteLength), view = new DataView(buffer);
+ for (const [offset, tag] of [[0,'RIFF'],[8,'WAVE'],[12,'fmt '],[36,'data']])
+  for(let i=0;i<4;i++) view.setUint8(offset+i, tag.charCodeAt(i));
+ view.setUint32(4, buffer.byteLength-8, true);
+ view.setUint32(16,16,true); view.setUint16(20,1,true); view.setUint16(22,1,true);
+ view.setUint32(24,rate,true); view.setUint32(28,rate*2,true); view.setUint16(32,2,true);
+ view.setUint16(34,16,true); view.setUint32(40,samples.byteLength,true);
+ new Int16Array(buffer,44).set(samples);
+ return new Blob([buffer],{type:'audio/wav'});
+}
+function blockMarkup(block) {
+ return block.markup ?? '<speak><sub alias="' + xmlText(block.text) + '">Фрагмент</sub></speak>';
+}
+function refreshBlockMarkup(index) {
+ const block = takeEdit.blocks[index];
+ $('v2BlockText').textContent = block?.text || '';
+ $('v2BlockMarkup').value = block ? blockMarkup(block) : '';
+}
+function refreshBlockMenu(index = 0) {
+ const options = takeEdit.blocks.map((b,i) =>
+  new Option(`${i+1} · ${(b.start/takeEdit.rate).toFixed(2)}–${(b.end/takeEdit.rate).toFixed(2)} с · ${b.text.slice(0,65)}`, i));
+ $('v2Block').replaceChildren(...options);
+ $('v2Block').value = index;
+ refreshBlockMarkup(index);
+ $('v2ApplyBlock').disabled = true;
+}
+async function openTakeEditor(blob, blocks, form) {
+ const audio = decodePcm(await blob.arrayBuffer());
+ takeEdit = {...audio, blocks, form:new FormData(), candidate:null, undo:null};
+ for (const key of ['mode','voice','intonation','chunk_chars','temperature','seed']) takeEdit.form.set(key,form.get(key));
+ $('v2Editor').hidden = !blocks.length;
+ $('v2UndoBlock').disabled = true;
+ $('v2EditorStatus').textContent = '';
+ for (const id of ['v2BlockAudio','v2NewBlockAudio']) $(id).hidden = true;
+ refreshBlockMenu();
+}
+$('v2Block').onchange = () => {
+ takeEdit.candidate=null;
+ refreshBlockMarkup($('v2Block').value);
+ $('v2ApplyBlock').disabled=true;
+ $('v2NewBlockAudio').hidden=true;
+};
+$('v2BlockMarkup').oninput = () => {
+ if (takeEdit) takeEdit.candidate = null;
+ $('v2ApplyBlock').disabled = true;
+ $('v2NewBlockAudio').hidden = true;
+};
+$('v2RemoveBlockStress').onclick = () => {
+ const input = $('v2BlockMarkup'), start = input.selectionStart, end = input.selectionEnd;
+ const selected = input.value.slice(start,end);
+ const plain = selected.normalize('NFD').replace(/\u0301/g,'').normalize('NFC');
+ if (!selected || plain === selected) {
+  $('v2EditorStatus').textContent = 'Выделите слово со знаком ударения в произносимом варианте.';
+  return;
+ }
+ input.setRangeText(plain,start,end,'select');
+ input.oninput();
+ input.focus();
+ $('v2EditorStatus').textContent = 'Метка убрана. Сделайте новый дубль и проверьте произношение.';
+};
+$('v2ListenBlock').onclick = () => {
+ const {start,end}=takeEdit.blocks[$('v2Block').value];
+ v2Play('v2BlockAudio',pcmBlob(takeEdit.pcm.slice(start,end),takeEdit.rate));
+};
+$('v2GenerateBlock').onclick = async () => {
+ const edit=takeEdit, index=Number($('v2Block').value), text=$('v2BlockMarkup').value.trim();
+ const status=$('v2EditorStatus'), form=new FormData();
+ for (const [key,value] of edit.form) form.set(key,value);
+ const seed=(Number(form.get('seed'))+1)>>>0;
+ edit.form.set('seed',seed);
+ form.set('seed',seed);
+ form.set('ssml','true');
+ form.set('text',text);
+ edit.candidate=null;
+ $('v2GenerateBlock').disabled=$('v2ApplyBlock').disabled=true;
+ status.textContent='Готовлю новый дубль…';
+ try {
+  const response=await v2Request('/api/v2/speech',form);
+  const blob=await response.blob(), audio=decodePcm(await blob.arrayBuffer());
+  if (audio.rate!==edit.rate) throw new Error('Частота нового дубля отличается.');
+  if (takeEdit!==edit || Number($('v2Block').value)!==index || $('v2BlockMarkup').value.trim()!==text) return;
+  edit.candidate={index,pcm:audio.pcm,markup:text};
+  v2Play('v2NewBlockAudio',blob);
+  $('v2ApplyBlock').disabled=false;
+  status.textContent='Сравните два варианта и подтвердите замену.';
+ } catch(error) { if(takeEdit===edit) status.textContent=error.message; }
+ finally { $('v2GenerateBlock').disabled=false; }
+};
+function matchTake(samples, original, rate) {
+ const rms = audio => {
+  let sum=0, count=0;
+  for (const value of audio) if(Math.abs(value)>400) { sum+=value*value; count++; }
+  return count ? Math.sqrt(sum/count) : 0;
+ };
+ const before=rms(original), after=rms(samples);
+ const gain=before && after ? Math.min(1.4,Math.max(0.7,before/after)) : 1;
+ const fade=Math.max(1,Math.round(rate*.008));
+ return samples.map((value,i) => Math.round(Math.max(-32768,Math.min(32767,
+  value*gain*Math.min(1,i/fade,(samples.length-1-i)/fade)))));
+}
+function publishEdit() {
+ v2Play('v2SpeechAudio',pcmBlob(takeEdit.pcm,takeEdit.rate));
+ $('v2Download').href=$('v2SpeechAudio').src;
+}
+$('v2ApplyBlock').onclick = () => {
+ const edit=takeEdit, {index,pcm,markup}=edit.candidate, {start,end}=edit.blocks[index];
+ edit.undo={pcm:edit.pcm,blocks:edit.blocks,index};
+ const revised=new Int16Array(edit.pcm.length+pcm.length-(end-start));
+ revised.set(edit.pcm.subarray(0,start));
+ revised.set(matchTake(pcm,edit.pcm.subarray(start,end),edit.rate),start);
+ revised.set(edit.pcm.subarray(end),start+pcm.length);
+ const delta=pcm.length-(end-start);
+ edit.pcm=revised;
+ edit.blocks=edit.blocks.map((b,i)=>i===index ? {...b,end:b.end+delta,markup} : i>index ? {...b,start:b.start+delta,end:b.end+delta} : b);
+ edit.candidate=null;
+ refreshBlockMenu(index);
+ publishEdit();
+ $('v2UndoBlock').disabled=false;
+ $('v2EditorStatus').textContent='Фрагмент заменён. Таймкоды обновлены.';
+};
+$('v2UndoBlock').onclick = () => {
+ const {pcm,blocks,index}=takeEdit.undo;
+ Object.assign(takeEdit,{pcm,blocks,undo:null,candidate:null});
+ refreshBlockMenu(index);
+ publishEdit();
+ $('v2UndoBlock').disabled=true;
+ $('v2EditorStatus').textContent='Замена отменена.';
+};
 const tabs = document.querySelectorAll('nav [data-pane]');
 for (const tab of tabs) {
  tab.onclick = () => {

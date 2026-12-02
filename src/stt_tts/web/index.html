@@ -52,7 +52,18 @@ input::file-selector-button{font:inherit;border:1px solid #afc4cf;border-radius:
 <label>Интонация всего текста <select id="v2Intonation">
 <option value="neutral">По умолчанию</option><option value="calm">Спокойная</option>
 <option value="friendly">Дружелюбная</option><option value="strict">Строгая</option>
-<option value="angry">Злая</option></select></label></div>
+<option value="angry">Злая</option>
+<optgroup label="Корпоративная озвучка"><option value="instruction">Инструктаж</option>
+<option value="training">Обучение</option><option value="announcement">Объявление</option></optgroup></select></label>
+<details><summary>Стабильность озвучки</summary>
+<label>Длина смыслового блока <select id="v2Chunk">
+<option value="100">До 100 символов</option><option value="160">До 160 символов</option>
+<option value="220">До 220 символов</option></select></label>
+<label>Вариативность <select id="v2Temperature">
+<option value="0.9">Обычная · 0,9</option><option value="0.75">Умеренная · 0,75</option>
+<option value="0.65">Низкая · 0,65</option></select></label>
+<label>Номер дубля <input id="v2Seed" type="number" value="42" min="0" max="4294967295" step="1" required></label>
+</details></div>
 <div id="v2Clone" hidden><p>VoxCPM2 Q4_K</p><label>Аудиообразец <input id="v2Reference" type="file" accept="audio/*"></label>
 <label>Начало образца, с <input id="v2ReferenceStart" type="number" min="0" step="0.1" value="0"></label><p>Используется до 9 секунд с выбранного момента.</p></div>
 <details id="v2MarkupPanel"><summary>Настроить произношение и паузы</summary>
@@ -71,9 +82,27 @@ input::file-selector-button{font:inherit;border:1px solid #afc4cf;border-radius:
 <button type="button" id="v2Break">Вставить паузу</button>
 <p id="v2MarkupStatus" role="status"></p>
 </div></details>
-<button id="v2Speak">Озвучить</button>
+<button id="v2Speak">Озвучить целиком</button>
+<button id="v2Preview" type="button">Прослушать начало или выделение</button>
+<button id="v2Retake" type="button">Новый дубль фрагмента</button>
 <p id="v2SpeechStatus" role="status"></p>
 <audio id="v2SpeechAudio" controls hidden></audio>
+<details id="v2Editor" hidden><summary>Заменить фрагмент в готовой записи</summary>
+<label>Фрагмент и таймкод <select id="v2Block"></select></label>
+<p id="v2BlockText"></p>
+<label for="v2BlockMarkup">SSML нового дубля</label>
+<textarea id="v2BlockMarkup" maxlength="16000" spellcheck="false"></textarea>
+<button type="button" id="v2RemoveBlockStress">Убрать метку ударения из выделенного</button>
+<p>Если ударение добавляет лишний звук, выделите произносимый вариант слова в разметке и уберите метку. Можно также исправить произношение через &lt;sub&gt;.</p>
+<button type="button" id="v2ListenBlock">Прослушать исходный</button>
+<button type="button" id="v2GenerateBlock">Сделать новый дубль</button>
+<button type="button" id="v2ApplyBlock" disabled>Заменить в записи</button>
+<button type="button" id="v2UndoBlock" disabled>Отменить замену</button>
+<audio id="v2BlockAudio" controls hidden></audio>
+<audio id="v2NewBlockAudio" controls hidden></audio>
+<p id="v2EditorStatus" role="status"></p>
+</details>
+<div id="v2Comparison" hidden><p>Предыдущий пробный дубль</p><audio id="v2PreviousAudio" controls></audio></div>
 <a id="v2Download" class="download" download="speech.wav" hidden>Скачать WAV</a>
 </section>
 <section id="speakers" hidden>
@@ -94,4 +123,4 @@ input::file-selector-button{font:inherit;border:1px solid #afc4cf;border-radius:
 <div id="v2History" aria-live="polite"></div>
 <audio id="v2DialogAudio" controls hidden></audio>
 </section>
-</main><script type="module" src="/app.js?v=studio-5"></script></html>
+</main><script type="module" src="/app.js?v=studio-10"></script></html>

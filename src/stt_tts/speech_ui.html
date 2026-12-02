@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Озвучка текста</title>
+<style>
+  :root { font: 16px/1.5 "Segoe UI", sans-serif; color: #162940; background: #edf3f6 }
+  * { box-sizing: border-box }
+  main { max-width: 850px; margin: clamp(24px, 7vw, 76px) auto; padding: 0 18px }
+  h1 { font-size: clamp(32px, 6vw, 52px); letter-spacing: -.04em; line-height: 1; margin: 0 0 24px }
+  form { background: white; border: 1px solid #d4e0e7; border-radius: 20px; padding: clamp(16px, 4vw, 32px) }
+  fieldset { display: flex; flex-wrap: wrap; gap: 8px 24px; padding: 0; margin: 0 0 18px; border: 0 }
+  legend { font-weight: 700; margin-bottom: 8px }
+  label { font-weight: 600 }
+  textarea, select, button, input { font: inherit }
+  textarea, select { display: block; border: 1px solid #b7c9d3; border-radius: 8px; padding: 9px; color: inherit; margin: 6px 0 16px }
+  textarea { width: 100%; min-height: 190px; resize: vertical }
+  button { border: 0; border-radius: 8px; background: #086456; color: white; padding: 10px 18px; font-weight: 700; cursor: pointer }
+  button:disabled { opacity: .6; cursor: wait }
+  .mode-settings { margin: 0 0 16px; border: 1px solid #d4e0e7; border-radius: 12px; padding: 12px 16px }
+  .model { margin: 0 0 10px; color: #43576a }
+  #reference-start { width: 110px; margin-bottom: 8px }
+  #clone input { display: block; margin-top: 6px; max-width: 100% }
+  #clone p, #status { color: #43576a; margin: 8px 0 }
+  audio { width: 100%; margin-top: 12px }
+  a { color: #086456 }
+</style>
+<main>
+  <h1>Озвучка текста</h1>
+  <form id="speech">
+    <fieldset>
+      <legend>Режим</legend>
+      <label><input type="radio" name="mode" value="preset" checked> Классический синтез</label>
+      <label><input type="radio" name="mode" value="clone"> Клонирование голоса</label>
+    </fieldset>
+    <div id="preset" class="mode-settings">
+      <p class="model">Qwen3-TTS 1.7B CustomVoice Q8</p>
+      <label for="voice">Встроенный голос</label>
+      <select id="voice" name="voice"></select>
+    </div>
+    <div id="clone" class="mode-settings" hidden>
+      <p class="model">VoxCPM2 Q4_K</p>
+      <label for="reference">Аудиообразец голоса</label>
+      <input id="reference" name="reference" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.aac,.flac" disabled>
+      <p>До 25 МБ. Модель использует до 9 секунд с указанного момента.</p>
+      <label for="reference-start">Начало образца, с</label>
+      <input id="reference-start" name="reference_start" type="number" value="0" min="0" step="0.1" required disabled>
+    </div>
+    <label for="text">Текст</label>
+    <textarea id="text" name="text" required maxlength="16000"></textarea>
+    <button id="submit" type="submit">Озвучить</button>
+    <p id="status" role="status"></p>
+    <div id="result" hidden>
+      <audio id="audio" controls></audio>
+      <a id="download" download="speech.wav">Скачать WAV</a>
+    </div>
+  </form>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  const form = get('speech');
+  let audioUrl;
+  for (const radio of form.querySelectorAll('[name="mode"]')) {
+    radio.addEventListener('change', () => {
+      const clone = form.elements.mode.value === 'clone';
+      get('clone').hidden = get('reference').disabled = !clone;
+      get('reference').required = clone;
+      get('reference-start').disabled = !clone;
+      get('preset').hidden = get('voice').disabled = clone;
+    });
+  }
+  fetch('/api/voices').then(response => response.json()).then(voices => {
+    for (const voice of voices) get('voice').add(new Option(voice, voice));
+  }).catch(() => { get('status').textContent = 'Не удалось загрузить список голосов.'; });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    get('submit').disabled = true;
+    get('status').textContent = 'Озвучиваю…';
+    try {
+      const response = await fetch('/api/speech', {method: 'POST', body: new FormData(form)});
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(typeof error.detail === 'string' ? error.detail : 'Проверьте текст и аудиообразец.');
+      }
+      const blob = await response.blob();
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      audioUrl = URL.createObjectURL(blob);
+      get('audio').src = get('download').href = audioUrl;
+      get('result').hidden = false;
+      get('status').textContent = 'Готово.';
+    } catch (error) {
+      get('status').textContent = error.message;
+    } finally {
+      get('submit').disabled = false;
+    }
+  });
+</script>
